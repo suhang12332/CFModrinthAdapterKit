@@ -14,7 +14,3 @@ A pure data-layer Swift Package for adapting CurseForge and Modrinth models and 
 - `CFToModrinthAdapter`: CurseForge to Modrinth conversion
 - `ModrinthToCurseForgeSearchAdapter`: search parameter conversion
 - `CurseForge*` and `Modrinth*`: shared data models
-
-## Requirements
-
-- Swift 6
