@@ -238,12 +238,23 @@ public enum CFToModrinthAdapter {
 
     // MARK: - Private helpers
 
+    /// Guards `iso8601Formatter`, which is not `Sendable`.
+    private static let iso8601FormatterLock = NSLock()
+
+    /// Shared ISO8601 formatter, reused across conversions instead of being
+    /// allocated on every call.
+    nonisolated(unsafe) private static let iso8601Formatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
     /// Parses an ISO8601 date string, falling back to the current date.
     private static func parseDate(_ string: String?) -> Date {
         guard let string else { return Date() }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: string) ?? Date()
+        iso8601FormatterLock.lock()
+        defer { iso8601FormatterLock.unlock() }
+        return iso8601Formatter.date(from: string) ?? Date()
     }
 
     /// Maps a CurseForge classId to a Modrinth project type string.
@@ -282,18 +293,59 @@ public enum CFToModrinthAdapter {
     }
 
     /// Extracts plain text from an HTML string for use as a short description.
+    /// Strips tags and collapses whitespace in a single character scan (no regex).
     /// - Parameter html: The HTML string to process.
     /// - Returns: Plain text truncated to 200 characters.
     private static func extractPlainText(from html: String) -> String {
-        let text = html
-            .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = ""
+        text.reserveCapacity(min(html.utf8.count, 256))
 
-        if text.count > 200 {
-            return String(text.prefix(200)) + "..."
+        var length = 0
+        var inTag = false
+        var needsSpace = false
+        var isTruncated = false
+
+        for character in html {
+            if inTag {
+                if character == ">" {
+                    inTag = false
+                    needsSpace = true
+                }
+                continue
+            }
+
+            if character == "<" {
+                inTag = true
+                needsSpace = true
+                continue
+            }
+
+            if character.isWhitespace {
+                needsSpace = true
+                continue
+            }
+
+            // Stop scanning as soon as the 200-character budget is exceeded.
+            if length >= 200 {
+                isTruncated = true
+                break
+            }
+
+            if needsSpace, length > 0 {
+                text.append(" ")
+                length += 1
+            }
+            needsSpace = false
+
+            if length >= 200 {
+                isTruncated = true
+                break
+            }
+            text.append(character)
+            length += 1
         }
-        return text
+
+        return isTruncated ? text + "..." : text
     }
 
     /// Builds a fallback download URL for CurseForge files when the API does not provide one.
