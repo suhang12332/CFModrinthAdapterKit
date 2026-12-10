@@ -48,74 +48,87 @@ public enum ModrinthToCurseForgeSearchAdapter {
         loaders: [String],
         query: String
     ) -> SearchParams {
+        // Normalize the project type once and reuse it for all comparisons.
+        let normalizedProjectType = projectType.lowercased()
+
         // 1. Map project type to classId
-        let classId = classIdForProjectType(projectType)
+        let classId = classId(forNormalizedProjectType: normalizedProjectType)
 
         // 2. Game versions (max 4)
-        let gameVersions: [String]?
-        if !versions.isEmpty {
-            gameVersions = Array(versions.prefix(4))
-        } else {
-            gameVersions = nil
-        }
+        let gameVersions: [String]? = versions.isEmpty ? nil : Array(versions.prefix(4))
 
         // 3. Category names to CurseForge categoryIds (max 10)
-        let categoryIds: [Int]?
-        let allCategoryNames: [String]
-        if projectType.lowercased() == "resourcepack" {
-            // Resource packs: merge behavior and resolution categories
-            allCategoryNames = categories + resolutions
-        } else {
-            allCategoryNames = categories
-        }
+        let categoryNames: [String] = normalizedProjectType == "resourcepack"
+            ? categories + resolutions
+            : categories
 
-        if !allCategoryNames.isEmpty {
+        let categoryIds: [Int]?
+        if categoryNames.isEmpty {
+            categoryIds = nil
+        } else {
             let mappedIds = mapToCurseForgeCategoryIds(
-                modrinthCategoryNames: allCategoryNames,
-                projectType: projectType
+                modrinthCategoryNames: categoryNames,
+                normalizedProjectType: normalizedProjectType
             )
             categoryIds = mappedIds.isEmpty ? nil : mappedIds
-        } else {
-            categoryIds = nil
         }
 
         // 4. Loader names to CurseForge ModLoaderType (max 5)
         let modLoaderTypes: [Int]?
-        let lowercasedType = projectType.lowercased()
-        if lowercasedType == "resourcepack" || lowercasedType == "shader" || lowercasedType == "datapack" {
+        switch normalizedProjectType {
+        case "resourcepack", "shader", "datapack":
             // These types do not support modLoaderType filtering on CurseForge
             modLoaderTypes = nil
-        } else if !loaders.isEmpty {
-            let loaderTypes = loaders.compactMap { loaderName -> Int? in
-                CurseForgeModLoaderType.from(loaderName)?.rawValue
+        default:
+            if loaders.isEmpty {
+                modLoaderTypes = nil
+            } else {
+                let loaderTypes = loaders.compactMap { loaderName -> Int? in
+                    CurseForgeModLoaderType.from(loaderName)?.rawValue
+                }
+                modLoaderTypes = loaderTypes.isEmpty ? nil : Array(loaderTypes.prefix(5))
             }
-            modLoaderTypes = loaderTypes.isEmpty ? nil : Array(loaderTypes.prefix(5))
-        } else {
-            modLoaderTypes = nil
         }
-
-        // 5. Search filter: normalize to lowercase words joined by "-"; empty string is treated as unset.
-        //    e.g. "Sodium Extra" -> "sodium-extra"
-        let searchFilter = query
-            .lowercased()
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: "-")
-        let normalizedSearchFilter = searchFilter.isEmpty ? nil : searchFilter
 
         return SearchParams(
             classId: classId,
             categoryIds: categoryIds,
             gameVersions: gameVersions,
-            searchFilter: normalizedSearchFilter,
+            searchFilter: normalizedSearchFilter(from: query),
             modLoaderTypes: modLoaderTypes
         )
     }
 
+    /// Normalizes a search query to lowercase words joined by `-`.
+    /// Empty states return `nil`. A single pass avoids the intermediate
+    /// `split` array and `joined` allocations.
+    private static func normalizedSearchFilter(from query: String) -> String? {
+        let lowercased = query.lowercased()
+        var filter = ""
+        filter.reserveCapacity(lowercased.utf8.count)
+
+        var needsSeparator = false
+        for character in lowercased {
+            if character.isWhitespace {
+                needsSeparator = !filter.isEmpty
+                continue
+            }
+
+            if needsSeparator {
+                filter.append("-")
+                needsSeparator = false
+            }
+            filter.append(character)
+        }
+
+        return filter.isEmpty ? nil : filter
+    }
+
     // MARK: - ProjectType -> classId
 
-    /// Returns the CurseForge classId for a given project type string.
-    private static func classIdForProjectType(_ projectType: String) -> Int? {
-        switch projectType.lowercased() {
+    /// Returns the CurseForge classId for an already-lowercased project type.
+    private static func classId(forNormalizedProjectType projectType: String) -> Int? {
+        switch projectType {
         case "mod":
             return CurseForgeClassId.mods.rawValue
         case "modpack":
@@ -136,16 +149,17 @@ public enum ModrinthToCurseForgeSearchAdapter {
     /// Maps multiple Modrinth category names to CurseForge category IDs.
     /// - Parameters:
     ///   - modrinthCategoryNames: The list of Modrinth category names.
-    ///   - projectType: The project type (e.g. `"mod"`, `"modpack"`, `"resourcepack"`, `"shader"`, `"datapack"`).
+    ///   - normalizedProjectType: The already-lowercased project type
+    ///     (e.g. `"mod"`, `"modpack"`, `"resourcepack"`, `"shader"`, `"datapack"`).
     /// - Returns: An array of CurseForge category IDs (capped at 10 per API limit).
     private static func mapToCurseForgeCategoryIds(
         modrinthCategoryNames: [String],
-        projectType: String
+        normalizedProjectType: String
     ) -> [Int] {
         let mappedIds = modrinthCategoryNames.compactMap { name in
             mapToCurseForgeCategoryId(
                 modrinthCategoryName: name,
-                projectType: projectType
+                normalizedProjectType: normalizedProjectType
             )
         }
         return Array(mappedIds.prefix(10))
@@ -154,10 +168,10 @@ public enum ModrinthToCurseForgeSearchAdapter {
     /// Maps a single Modrinth category name to a CurseForge category ID.
     private static func mapToCurseForgeCategoryId(
         modrinthCategoryName: String,
-        projectType: String
+        normalizedProjectType: String
     ) -> Int? {
         let key = modrinthCategoryName.lowercased()
-        switch projectType.lowercased() {
+        switch normalizedProjectType {
         case "mod", "modpack":
             return modCategoryMap[key]
         case "resourcepack":
