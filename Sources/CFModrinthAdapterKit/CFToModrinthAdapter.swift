@@ -287,9 +287,19 @@ public enum CFToModrinthAdapter {
         return loaderTypes.compactMap { CurseForgeModLoaderType(rawValue: $0)?.name }
     }
 
-    /// Extracts the primary icon URL from a CurseForge logo, falling back to the thumbnail.
+    /// Extracts the primary icon URL from a CurseForge logo, falling back to the original.
+    ///
+    /// Prefers `thumbnailUrl` (256×256) over the full-size `url`: search results render icons
+    /// at ~48pt, so decoding original logos (often 5000×5000, ~100 MB decoded each) spikes
+    /// memory by ~190 MB per oversized icon.
     private static func iconURL(for logo: CurseForgeLogo?) -> String? {
-        logo?.url ?? logo?.thumbnailUrl
+        if let thumbnail = logo?.thumbnailUrl, !thumbnail.isEmpty {
+            return thumbnail
+        }
+        if let url = logo?.url, !url.isEmpty {
+            return url
+        }
+        return nil
     }
 
     /// Extracts plain text from an HTML string for use as a short description.
